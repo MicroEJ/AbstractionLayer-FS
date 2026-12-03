@@ -6,7 +6,7 @@
 
 MicroEJ Low Level API implementation for File System operations.
 
-This module implements the `LLFS_impl` Low Level API to provide generic file system operations dispatched asynchronously using the `bsp-microej-async-worker` library. All filesystem operations (path-level and file-level I/O) are executed on a dedicated worker thread, ensuring non-blocking behavior for the MicroEJ application.
+This module implements the `LLFS_impl` Low Level API to provide generic file system operations dispatched asynchronously using the Async Worker. All filesystem operations (path-level and file-level I/O) are executed on a dedicated worker thread, ensuring non-blocking behavior for the MicroEJ application.
 
 The functions called to perform the actual filesystem operations are specific to the target platform and must be implemented by the user. See [Usage section](#usage) for more information.
 
@@ -15,20 +15,21 @@ Here is a list of useful MicroEJ documentation pages:
 - [FS Pack](https://docs.microej.com/en/latest/VEEPortingGuide/packFS.html)
 - [LLFS: File System](https://docs.microej.com/en/latest/VEEPortingGuide/appendix/llapi.html#llfs-file-system)
 
-This implementation has a default configuration file, [fs_configuration.h](src/main/c/inc/fs_configuration.h).
+This implementation has a default configuration file, [fs_configuration.h](inc/fs_configuration.h).
 If you want to update a configuration, please edit or create the file `veeport_configuration.h`. See [Usage section](#usage) for more information.
 
 # Usage
 
 1. These sources can be included in the VEE Port with the method you prefer, by using this repository as a submodule or by doing a copy of the sources in the VEE Port repository.
-2. Implement the filesystem action functions listed in [fs_helper.h](src/main/c/inc/fs_helper.h) by following the functions documentation. These functions are executed on the async worker thread.
+2. Implement the filesystem action functions listed in [fs_helper.h](inc/fs_helper.h) by following the functions documentation. These functions are executed on the worker thread.
 3. Configure the implementation by editing or creating the file `veeport_configuration.h`.
 
 # Requirements
 
 - MicroEJ Architecture 8.0 or higher
 - MicroEJ Pack FS 6.0 or higher
-- AbstractionLayer-Essentials 1.0.0 or higher
+- AbstractionLayer-CORE 1.0.0 or higher
+- Async Worker C module (contact us to get it)
 
 # Validation
 
@@ -40,7 +41,7 @@ Here is a non-exhaustive list of tested environments:
   - VEEPort-Linux 3.3.1 (LLFS over FS POSIX back-end)
   - A VEE Port for STM32U5G9 with ThreadX (FileX back-end)
 - C Modules:
-  - AbstractionLayer-Essentials 1.0.0
+  - AbstractionLayer-CORE 1.0.0
   - FS FileX 1.1.0
 
 # MISRA Compliance

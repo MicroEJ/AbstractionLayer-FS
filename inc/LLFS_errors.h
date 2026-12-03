@@ -13,7 +13,7 @@
  * @file
  * @brief LLFS caught exception codes and error definitions.
  * @author MicroEJ Developer Team
- * @version 2.3.0
+ * @version 2.4.0
  */
 
 #ifdef __cplusplus

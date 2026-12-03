@@ -13,7 +13,7 @@
  * @file
  * @brief LLFS configuration macros and user-overridable settings.
  * @author MicroEJ Developer Team
- * @version 2.3.0
+ * @version 2.4.0
  */
 
 // include MicroEJ User configuration file

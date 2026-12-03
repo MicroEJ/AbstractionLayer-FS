@@ -10,7 +10,7 @@
  * @file
  * @brief LLFS file-level I/O operations dispatched via async worker.
  * @author MicroEJ Developer Team
- * @version 2.3.0
+ * @version 2.4.0
  */
 
 /* Includes ------------------------------------------------------------------*/

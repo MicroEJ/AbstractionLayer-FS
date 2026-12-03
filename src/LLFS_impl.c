@@ -10,7 +10,7 @@
  * @file
  * @brief LLFS path-level filesystem operations dispatched via async worker.
  * @author MicroEJ Developer Team
- * @version 2.3.0
+ * @version 2.4.0
  */
 
 /* Includes ------------------------------------------------------------------*/
@@ -344,6 +344,7 @@ int32_t LLFS_set_path_param(const uint8_t *path, uint8_t *path_param) {
 	int32_t total_len = prefix_len + path_len + 1; // +1 for null terminator
 	if (total_len > FS_PATH_LENGTH) {
 		// Path too long for the buffer.
+		// cppcheck-suppress [misra-c2012-17.7]: The use of returned values of debug traces is not necessary.
 		LLFS_DEBUG_TRACE("Path name too long\n");
 		VEEPORT_ERRORS_throw_runtime_exception(RUNTIME_EXCEPTION_INVALID_ARGUMENT);
 	} else {
