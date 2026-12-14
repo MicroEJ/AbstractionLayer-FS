@@ -13,7 +13,7 @@
  * @file
  * @brief LLFS configuration macros and user-overridable settings.
  * @author MicroEJ Developer Team
- * @version 2.4.0
+ * @version 3.0.0
  */
 
 // include MicroEJ User configuration file
@@ -66,6 +66,9 @@ void fs_helper_init(void);
 /**
  * @brief Set the FS_CUSTOM_WORKER define to use a custom worker to handle FS asynchronous jobs. Define FS custom worker
  * if required.
+ *
+ * Set <code>FS_WORKER_JOB_COUNT</code> to the job count of the custom worker: it sizes the table that tracks the jobs
+ * of each open file and directory.
  */
 #ifdef FS_CUSTOM_WORKER
 

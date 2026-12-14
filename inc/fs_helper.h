@@ -3,6 +3,7 @@
  *
  * Copyright 2014-2026 MicroEJ Corp. All rights reserved.
  * Use of this source code is governed by a BSD-style license that can be found with this software.
+ * Build: 7E4D1F7C
  */
 
 #ifndef FS_HELPER_H
@@ -12,7 +13,7 @@
  * @file
  * @brief Data structures and action declarations for LLFS async worker jobs.
  * @author MicroEJ Developer Team
- * @version 2.4.0
+ * @version 3.0.0
  */
 
 #include "fs_configuration.h"
@@ -414,6 +415,11 @@ void LLFS_IMPL_read_directory_action(MICROEJ_ASYNC_WORKER_job_t *job);
 /**
  * @brief Action requested by <code>LLFS_IMPL_close_directory</code> and executed asynchronously via async_worker.
  *
+ * This action also closes the directories of an application that stops, with a job that async_worker did not
+ * allocate: the action must only use its <code>params</code> field. It then runs in the virtual machine task when no
+ * job uses the directory, or in the async worker task after the last job of the directory. The FS module runs one
+ * action at a time, so the action needs no protection against another action.
+ *
  * @param[in] job the context of the job, containing input/output parameters
  */
 void LLFS_IMPL_close_directory_action(MICROEJ_ASYNC_WORKER_job_t *job);
@@ -525,6 +531,11 @@ void LLFS_File_IMPL_read_action(MICROEJ_ASYNC_WORKER_job_t *job);
 
 /**
  * @brief Action requested by <code>LLFS_File_IMPL_close</code> and executed asynchronously via async_worker.
+ *
+ * This action also closes the files of an application that stops, with a job that async_worker did not allocate:
+ * the action must only use its <code>params</code> field. It then runs in the virtual machine task when no job uses
+ * the file, or in the async worker task after the last job of the file. The FS module runs one action at a time, so
+ * the action needs no protection against another action.
  *
  * @param[in] job the context of the job, containing input/output parameters
  */

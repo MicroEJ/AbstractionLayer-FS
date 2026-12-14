@@ -10,16 +10,18 @@
  * @file
  * @brief LLFS file-level I/O operations dispatched via async worker.
  * @author MicroEJ Developer Team
- * @version 2.4.0
+ * @version 3.0.0
  */
 
 /* Includes ------------------------------------------------------------------*/
 
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
 #include "sni.h"
 #include "LLFS_impl.h"
 #include "LLFS_File_impl.h"
+#include "LLFS_resource_jobs.h"
 #include "fs_configuration.h"
 #include "fs_helper.h"
 #include "veeport_errors.h"
@@ -58,6 +60,29 @@ static int64_t LLFS_File_IMPL_get_length_with_fd_on_done(int32_t file_id);
 static int32_t LLFS_File_IMPL_available_on_done(int32_t file_id);
 static void LLFS_File_IMPL_flush_on_done(int32_t file_id);
 
+/* Actions run under the mutex of LLFS_helper_lock(). */
+LLFS_LOCKED_ACTION(LLFS_File_IMPL_open_action)
+
+/* Actions that end the job of their file in the tracking table of LLFS_job_done(). */
+// cppcheck-suppress [misra-c2012-20.7]: Macro parameters used in type declarations cannot be parenthesized.
+LLFS_TRACKED_ACTION(LLFS_File_IMPL_write_action, LLFS_RESOURCE_FILE, FS_write_read_t, file_id)
+// cppcheck-suppress [misra-c2012-20.7]: Macro parameters used in type declarations cannot be parenthesized.
+LLFS_TRACKED_ACTION(LLFS_File_IMPL_read_action, LLFS_RESOURCE_FILE, FS_write_read_t, file_id)
+// cppcheck-suppress [misra-c2012-20.7]: Macro parameters used in type declarations cannot be parenthesized.
+LLFS_TRACKED_ACTION(LLFS_File_IMPL_close_action, LLFS_RESOURCE_FILE, FS_close_t, file_id)
+// cppcheck-suppress [misra-c2012-20.7]: Macro parameters used in type declarations cannot be parenthesized.
+LLFS_TRACKED_ACTION(LLFS_File_IMPL_seek_action, LLFS_RESOURCE_FILE, FS_seek_t, file_id)
+// cppcheck-suppress [misra-c2012-20.7]: Macro parameters used in type declarations cannot be parenthesized.
+LLFS_TRACKED_ACTION(LLFS_File_IMPL_get_file_pointer_action, LLFS_RESOURCE_FILE, FS_getfp_t, file_id)
+// cppcheck-suppress [misra-c2012-20.7]: Macro parameters used in type declarations cannot be parenthesized.
+LLFS_TRACKED_ACTION(LLFS_File_IMPL_set_length_action, LLFS_RESOURCE_FILE, FS_set_length_t, file_id)
+// cppcheck-suppress [misra-c2012-20.7]: Macro parameters used in type declarations cannot be parenthesized.
+LLFS_TRACKED_ACTION(LLFS_File_IMPL_get_length_with_fd_action, LLFS_RESOURCE_FILE, FS_get_length_with_fd_t, file_id)
+// cppcheck-suppress [misra-c2012-20.7]: Macro parameters used in type declarations cannot be parenthesized.
+LLFS_TRACKED_ACTION(LLFS_File_IMPL_available_action, LLFS_RESOURCE_FILE, FS_available_t, file_id)
+// cppcheck-suppress [misra-c2012-20.7]: Macro parameters used in type declarations cannot be parenthesized.
+LLFS_TRACKED_ACTION(LLFS_File_IMPL_flush_action, LLFS_RESOURCE_FILE, FS_flush_t, file_id)
+
 int32_t LLFS_File_IMPL_open(uint8_t *path, uint8_t mode) {
 	MICROEJ_ASYNC_WORKER_job_t *job = MICROEJ_ASYNC_WORKER_allocate_job(&fs_worker, (SNI_callback)LLFS_File_IMPL_open);
 	if (job == NULL) {
@@ -72,7 +97,7 @@ int32_t LLFS_File_IMPL_open(uint8_t *path, uint8_t mode) {
 		params->mode = mode;
 
 		MICROEJ_ASYNC_WORKER_status_t status = MICROEJ_ASYNC_WORKER_async_exec(&fs_worker, job,
-		                                                                       LLFS_File_IMPL_open_action,
+		                                                                       LLFS_File_IMPL_open_action_locked,
 		                                                                       (SNI_callback)LLFS_File_IMPL_open_on_done);
 		if (status == MICROEJ_ASYNC_WORKER_OK) {
 			// Wait for the action to be done
@@ -87,23 +112,25 @@ int32_t LLFS_File_IMPL_open(uint8_t *path, uint8_t mode) {
 
 int32_t LLFS_File_IMPL_write(int32_t file_id, uint8_t *data, int32_t offset, int32_t length) {
 	return LLFS_async_exec_write_read_job(file_id, data, offset, length, true, (SNI_callback)LLFS_File_IMPL_write,
-	                                      LLFS_File_IMPL_write_action, (SNI_callback)LLFS_File_IMPL_write_on_done);
+	                                      LLFS_File_IMPL_write_action_tracked,
+	                                      (SNI_callback)LLFS_File_IMPL_write_on_done);
 }
 
 void LLFS_File_IMPL_write_byte(int32_t file_id, int32_t data) {
 	FS_UNUSED_RETURN(LLFS_async_exec_write_read_byte_job(file_id, data, true, (SNI_callback)LLFS_File_IMPL_write_byte,
-	                                                     LLFS_File_IMPL_write_action,
+	                                                     LLFS_File_IMPL_write_action_tracked,
 	                                                     (SNI_callback)LLFS_File_IMPL_write_byte_on_done));
 }
 
 int32_t LLFS_File_IMPL_read(int32_t file_id, uint8_t *data, int32_t offset, int32_t length) {
 	return LLFS_async_exec_write_read_job(file_id, data, offset, length, false, (SNI_callback)LLFS_File_IMPL_read,
-	                                      LLFS_File_IMPL_read_action, (SNI_callback)LLFS_File_IMPL_read_on_done);
+	                                      LLFS_File_IMPL_read_action_tracked,
+	                                      (SNI_callback)LLFS_File_IMPL_read_on_done);
 }
 
 int32_t LLFS_File_IMPL_read_byte(int32_t file_id) {
 	return LLFS_async_exec_write_read_byte_job(file_id, 0, false, (SNI_callback)LLFS_File_IMPL_read_byte,
-	                                           LLFS_File_IMPL_read_action,
+	                                           LLFS_File_IMPL_read_action_tracked,
 	                                           (SNI_callback)LLFS_File_IMPL_read_byte_on_done);
 }
 
@@ -122,12 +149,14 @@ void LLFS_File_IMPL_close(int32_t file_id) {
 	FS_close_t *params = (FS_close_t *)job->params;
 	params->file_id = file_id;
 
-	MICROEJ_ASYNC_WORKER_status_t status = MICROEJ_ASYNC_WORKER_async_exec(&fs_worker, job, LLFS_File_IMPL_close_action,
-	                                                                       (SNI_callback)LLFS_File_IMPL_close_on_done);
+	MICROEJ_ASYNC_WORKER_status_t status = LLFS_async_exec_tracked(LLFS_RESOURCE_FILE, file_id, job,
+	                                                               LLFS_File_IMPL_close_action_tracked,
+	                                                               (SNI_callback)LLFS_File_IMPL_close_on_done);
 	if (status == MICROEJ_ASYNC_WORKER_OK) {
+		LLFS_unregister_resource(LLFS_RESOURCE_FILE, file_id);
 		// Wait for the action to be done
 		return;
-	} // else an error occurred and MICROEJ_ASYNC_WORKER_async_exec has thrown a SNI exception
+	} // else an error occurred and an exception is pending
 
 	// Error
 	FS_UNUSED_RETURN(MICROEJ_ASYNC_WORKER_free_job(&fs_worker, job));
@@ -149,12 +178,13 @@ void LLFS_File_IMPL_seek(int32_t file_id, int64_t n) {
 	params->file_id = file_id;
 	params->n = n;
 
-	MICROEJ_ASYNC_WORKER_status_t status = MICROEJ_ASYNC_WORKER_async_exec(&fs_worker, job, LLFS_File_IMPL_seek_action,
-	                                                                       (SNI_callback)LLFS_File_IMPL_seek_on_done);
+	MICROEJ_ASYNC_WORKER_status_t status = LLFS_async_exec_tracked(LLFS_RESOURCE_FILE, file_id, job,
+	                                                               LLFS_File_IMPL_seek_action_tracked,
+	                                                               (SNI_callback)LLFS_File_IMPL_seek_on_done);
 	if (status == MICROEJ_ASYNC_WORKER_OK) {
 		// Wait for the action to be done
 		return;
-	} // else an error occurred and MICROEJ_ASYNC_WORKER_async_exec has thrown a SNI exception
+	} // else an error occurred and an exception is pending
 
 	// Error
 	FS_UNUSED_RETURN(MICROEJ_ASYNC_WORKER_free_job(&fs_worker, job));
@@ -178,14 +208,14 @@ int64_t LLFS_File_IMPL_get_file_pointer(int32_t file_id) {
 	FS_getfp_t *params = (FS_getfp_t *)job->params;
 	params->file_id = file_id;
 
-	MICROEJ_ASYNC_WORKER_status_t status = MICROEJ_ASYNC_WORKER_async_exec(&fs_worker, job,
-	                                                                       LLFS_File_IMPL_get_file_pointer_action,
-	                                                                       (SNI_callback)
-	                                                                       LLFS_File_IMPL_get_file_pointer_on_done);
+	MICROEJ_ASYNC_WORKER_status_t status = LLFS_async_exec_tracked(LLFS_RESOURCE_FILE, file_id, job,
+	                                                               LLFS_File_IMPL_get_file_pointer_action_tracked,
+	                                                               (SNI_callback)
+	                                                               LLFS_File_IMPL_get_file_pointer_on_done);
 	if (status == MICROEJ_ASYNC_WORKER_OK) {
 		// Wait for the action to be done
 		return SNI_IGNORED_RETURNED_VALUE;
-	} // else an error occurred and MICROEJ_ASYNC_WORKER_async_exec has thrown a SNI exception
+	} // else an error occurred and an exception is pending
 
 	// Error
 	FS_UNUSED_RETURN(MICROEJ_ASYNC_WORKER_free_job(&fs_worker, job));
@@ -209,14 +239,14 @@ void LLFS_File_IMPL_set_length(int32_t file_id, int64_t newLength) {
 	params->file_id = file_id;
 	params->length = newLength;
 
-	MICROEJ_ASYNC_WORKER_status_t status = MICROEJ_ASYNC_WORKER_async_exec(&fs_worker, job,
-	                                                                       LLFS_File_IMPL_set_length_action,
-	                                                                       (SNI_callback)
-	                                                                       LLFS_File_IMPL_set_length_on_done);
+	MICROEJ_ASYNC_WORKER_status_t status = LLFS_async_exec_tracked(LLFS_RESOURCE_FILE, file_id, job,
+	                                                               LLFS_File_IMPL_set_length_action_tracked,
+	                                                               (SNI_callback)
+	                                                               LLFS_File_IMPL_set_length_on_done);
 	if (status == MICROEJ_ASYNC_WORKER_OK) {
 		// Wait for the action to be done
 		return;
-	} // else an error occurred and MICROEJ_ASYNC_WORKER_async_exec has thrown a SNI exception
+	} // else an error occurred and an exception is pending
 
 	// Error
 	FS_UNUSED_RETURN(MICROEJ_ASYNC_WORKER_free_job(&fs_worker, job));
@@ -239,14 +269,14 @@ int64_t LLFS_File_IMPL_get_length_with_fd(int32_t file_id) {
 	FS_get_length_with_fd_t *params = (FS_get_length_with_fd_t *)job->params;
 	params->file_id = file_id;
 
-	MICROEJ_ASYNC_WORKER_status_t status = MICROEJ_ASYNC_WORKER_async_exec(&fs_worker, job,
-	                                                                       LLFS_File_IMPL_get_length_with_fd_action,
-	                                                                       (SNI_callback)
-	                                                                       LLFS_File_IMPL_get_length_with_fd_on_done);
+	MICROEJ_ASYNC_WORKER_status_t status = LLFS_async_exec_tracked(LLFS_RESOURCE_FILE, file_id, job,
+	                                                               LLFS_File_IMPL_get_length_with_fd_action_tracked,
+	                                                               (SNI_callback)
+	                                                               LLFS_File_IMPL_get_length_with_fd_on_done);
 	if (status == MICROEJ_ASYNC_WORKER_OK) {
 		// Wait for the action to be done
 		return SNI_IGNORED_RETURNED_VALUE;
-	} // else an error occurred and MICROEJ_ASYNC_WORKER_async_exec has thrown a SNI exception
+	} // else an error occurred and an exception is pending
 
 	// Error
 	FS_UNUSED_RETURN(MICROEJ_ASYNC_WORKER_free_job(&fs_worker, job));
@@ -269,14 +299,14 @@ int32_t LLFS_File_IMPL_available(int32_t file_id) {
 	FS_available_t *params = (FS_available_t *)job->params;
 	params->file_id = file_id;
 
-	MICROEJ_ASYNC_WORKER_status_t status = MICROEJ_ASYNC_WORKER_async_exec(&fs_worker, job,
-	                                                                       LLFS_File_IMPL_available_action,
-	                                                                       (SNI_callback)
-	                                                                       LLFS_File_IMPL_available_on_done);
+	MICROEJ_ASYNC_WORKER_status_t status = LLFS_async_exec_tracked(LLFS_RESOURCE_FILE, file_id, job,
+	                                                               LLFS_File_IMPL_available_action_tracked,
+	                                                               (SNI_callback)
+	                                                               LLFS_File_IMPL_available_on_done);
 	if (status == MICROEJ_ASYNC_WORKER_OK) {
 		// Wait for the action to be done
 		return SNI_IGNORED_RETURNED_VALUE;
-	} // else an error occurred and MICROEJ_ASYNC_WORKER_async_exec has thrown a SNI exception
+	} // else an error occurred and an exception is pending
 
 	// Error
 	FS_UNUSED_RETURN(MICROEJ_ASYNC_WORKER_free_job(&fs_worker, job));
@@ -298,12 +328,13 @@ void LLFS_File_IMPL_flush(int32_t file_id) {
 	FS_flush_t *params = (FS_flush_t *)job->params;
 	params->file_id = file_id;
 
-	MICROEJ_ASYNC_WORKER_status_t status = MICROEJ_ASYNC_WORKER_async_exec(&fs_worker, job, LLFS_File_IMPL_flush_action,
-	                                                                       (SNI_callback)LLFS_File_IMPL_flush_on_done);
+	MICROEJ_ASYNC_WORKER_status_t status = LLFS_async_exec_tracked(LLFS_RESOURCE_FILE, file_id, job,
+	                                                               LLFS_File_IMPL_flush_action_tracked,
+	                                                               (SNI_callback)LLFS_File_IMPL_flush_on_done);
 	if (status == MICROEJ_ASYNC_WORKER_OK) {
 		// Wait for the action to be done
 		return;
-	} // else an error occurred and MICROEJ_ASYNC_WORKER_async_exec has thrown a SNI exception
+	} // else an error occurred and an exception is pending
 
 	// Error
 	FS_UNUSED_RETURN(MICROEJ_ASYNC_WORKER_free_job(&fs_worker, job));
@@ -350,11 +381,12 @@ static int32_t LLFS_async_exec_write_read_job(int32_t file_id, uint8_t *data, in
 	} else {
 		params->file_id = file_id;
 
-		MICROEJ_ASYNC_WORKER_status_t status = MICROEJ_ASYNC_WORKER_async_exec(&fs_worker, job, action, on_done);
+		MICROEJ_ASYNC_WORKER_status_t status = LLFS_async_exec_tracked(LLFS_RESOURCE_FILE, file_id, job, action,
+		                                                               on_done);
 		if (status == MICROEJ_ASYNC_WORKER_OK) {
 			// Wait for the action to be done
 			return SNI_IGNORED_RETURNED_VALUE;//returned value not used
-		} // else an error occurred and MICROEJ_ASYNC_WORKER_async_exec has thrown a SNI exception
+		} // else an error occurred and an exception is pending
 	}
 
 	// Error
@@ -398,11 +430,11 @@ static int32_t LLFS_async_exec_write_read_byte_job(int32_t file_id, int32_t data
 		params->buffer[0] = (uint8_t)data;
 	}
 
-	MICROEJ_ASYNC_WORKER_status_t status = MICROEJ_ASYNC_WORKER_async_exec(&fs_worker, job, action, on_done);
+	MICROEJ_ASYNC_WORKER_status_t status = LLFS_async_exec_tracked(LLFS_RESOURCE_FILE, file_id, job, action, on_done);
 	if (status == MICROEJ_ASYNC_WORKER_OK) {
 		// Wait for the action to be done
 		return SNI_IGNORED_RETURNED_VALUE;//returned value not used
-	} // else an error occurred and MICROEJ_ASYNC_WORKER_async_exec has thrown a SNI exception
+	} // else an error occurred and an exception is pending
 
 	// Error
 	FS_UNUSED_RETURN(MICROEJ_ASYNC_WORKER_free_job(&fs_worker, job));
@@ -433,6 +465,8 @@ static bool LLFS_is_closed_file_id(int32_t file_id) {
  * @brief The <code>SNI_callback</code> called when the async_worker job requested by <code>LLFS_File_IMPL_open</code>
  * is done.
  *
+ * On success, it registers the opened file as an SNI native resource.
+ *
  * @param[in] path absolute path of file to open.
  * @param[in] mode opening mode.
  *
@@ -449,6 +483,8 @@ static int32_t LLFS_File_IMPL_open_on_done(uint8_t *path, uint8_t mode) {
 	if (result == LLFS_NOK) {
 		// Exception
 		VEEPORT_ERRORS_throw_caught_exception(params->error_code);
+	} else {
+		result = LLFS_register_resource(LLFS_RESOURCE_FILE, result);
 	}
 	FS_UNUSED_RETURN(MICROEJ_ASYNC_WORKER_free_job(&fs_worker, job));
 

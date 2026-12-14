@@ -10,16 +10,18 @@
  * @file
  * @brief LLFS path-level filesystem operations dispatched via async worker.
  * @author MicroEJ Developer Team
- * @version 2.4.0
+ * @version 3.0.0
  */
 
 /* Includes ------------------------------------------------------------------*/
 
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
 #include <string.h>
 #include "sni.h"
 #include "LLFS_impl.h"
+#include "LLFS_resource_jobs.h"
 #include "fs_configuration.h"
 #include "fs_helper.h"
 #include "veeport_errors.h"
@@ -55,6 +57,7 @@ static int32_t LLFS_async_exec_directory_job(int32_t directory_ID, SNI_callback 
                                              MICROEJ_ASYNC_WORKER_action_t action, SNI_callback on_done);
 static int32_t LLFS_IMPL_get_last_modified_on_done(uint8_t *path, LLFS_date_t *date);
 static int32_t LLFS_IMPL_path_function_on_done(uint8_t *path);
+static int32_t LLFS_IMPL_open_directory_on_done(uint8_t *path);
 static int64_t LLFS_IMPL_path64_function_on_done(uint8_t *path);
 static int32_t LLFS_IMPL_create_on_done(uint8_t *path);
 static int32_t LLFS_IMPL_read_directory_on_done(int32_t directory_ID, uint8_t *path);
@@ -65,6 +68,30 @@ static int32_t LLFS_IMPL_set_last_modified_on_done(uint8_t *path, LLFS_date_t *d
 static int32_t LLFS_IMPL_is_accessible_on_done(uint8_t *path, int32_t access);
 static int32_t LLFS_IMPL_set_permission_on_done(uint8_t *path, int32_t access, int32_t enable, int32_t owner);
 static int32_t LLFS_async_exec_path_result(void);
+
+/* Actions run under the mutex of LLFS_helper_lock(). */
+LLFS_LOCKED_ACTION(LLFS_IMPL_get_last_modified_action)
+LLFS_LOCKED_ACTION(LLFS_IMPL_set_read_only_action)
+LLFS_LOCKED_ACTION(LLFS_IMPL_create_action)
+LLFS_LOCKED_ACTION(LLFS_IMPL_open_directory_action)
+LLFS_LOCKED_ACTION(LLFS_IMPL_rename_to_action)
+LLFS_LOCKED_ACTION(LLFS_IMPL_get_length_action)
+LLFS_LOCKED_ACTION(LLFS_IMPL_exist_action)
+LLFS_LOCKED_ACTION(LLFS_IMPL_get_space_size_action)
+LLFS_LOCKED_ACTION(LLFS_IMPL_make_directory_action)
+LLFS_LOCKED_ACTION(LLFS_IMPL_is_hidden_action)
+LLFS_LOCKED_ACTION(LLFS_IMPL_is_directory_action)
+LLFS_LOCKED_ACTION(LLFS_IMPL_is_file_action)
+LLFS_LOCKED_ACTION(LLFS_IMPL_set_last_modified_action)
+LLFS_LOCKED_ACTION(LLFS_IMPL_delete_action)
+LLFS_LOCKED_ACTION(LLFS_IMPL_is_accessible_action)
+LLFS_LOCKED_ACTION(LLFS_IMPL_set_permission_action)
+
+/* Actions that end the job of their directory in the tracking table of LLFS_job_done(). */
+// cppcheck-suppress [misra-c2012-20.7]: Macro parameters used in type declarations cannot be parenthesized.
+LLFS_TRACKED_ACTION(LLFS_IMPL_read_directory_action, LLFS_RESOURCE_DIRECTORY, FS_read_directory_t, directory_ID)
+// cppcheck-suppress [misra-c2012-20.7]: Macro parameters used in type declarations cannot be parenthesized.
+LLFS_TRACKED_ACTION(LLFS_IMPL_close_directory_action, LLFS_RESOURCE_DIRECTORY, FS_close_directory_t, directory_ID)
 
 void LLFS_IMPL_initialize(void) {
 	static bool initialized = false;
@@ -89,6 +116,8 @@ void LLFS_IMPL_initialize(void) {
 		}
 #endif
 
+		LLFS_resource_jobs_initialize();
+
 		llfs_init();
 	}
 }
@@ -100,12 +129,13 @@ int32_t LLFS_IMPL_get_max_path_length(void) {
 int32_t LLFS_IMPL_get_last_modified(uint8_t *path, LLFS_date_t *date) {
 	FS_UNUSED_PARAM(date);
 
-	return LLFS_async_exec_path_job(path, (SNI_callback)LLFS_IMPL_get_last_modified, LLFS_IMPL_get_last_modified_action,
+	return LLFS_async_exec_path_job(path, (SNI_callback)LLFS_IMPL_get_last_modified,
+	                                LLFS_IMPL_get_last_modified_action_locked,
 	                                (SNI_callback)LLFS_IMPL_get_last_modified_on_done);
 }
 
 int32_t LLFS_IMPL_set_read_only(uint8_t *path) {
-	return LLFS_async_exec_path_job(path, (SNI_callback)LLFS_IMPL_set_read_only, LLFS_IMPL_set_read_only_action,
+	return LLFS_async_exec_path_job(path, (SNI_callback)LLFS_IMPL_set_read_only, LLFS_IMPL_set_read_only_action_locked,
 	                                (SNI_callback)LLFS_IMPL_path_function_on_done);
 }
 
@@ -120,7 +150,8 @@ int32_t LLFS_IMPL_create(uint8_t *path) {
 
 	FS_path_operation_t *params = (FS_path_operation_t *)job->params;
 	if (LLFS_set_path_param(path, (uint8_t *)&params->path) == LLFS_OK) {
-		MICROEJ_ASYNC_WORKER_status_t status = MICROEJ_ASYNC_WORKER_async_exec(&fs_worker, job, LLFS_IMPL_create_action,
+		MICROEJ_ASYNC_WORKER_status_t status = MICROEJ_ASYNC_WORKER_async_exec(&fs_worker, job,
+		                                                                       LLFS_IMPL_create_action_locked,
 		                                                                       (SNI_callback)LLFS_IMPL_create_on_done);
 		if (status == MICROEJ_ASYNC_WORKER_OK) {
 			// Wait for the action to be done
@@ -134,22 +165,27 @@ int32_t LLFS_IMPL_create(uint8_t *path) {
 }
 
 int32_t LLFS_IMPL_open_directory(uint8_t *path) {
-	return LLFS_async_exec_path_job(path, (SNI_callback)LLFS_IMPL_open_directory, LLFS_IMPL_open_directory_action,
-	                                (SNI_callback)LLFS_IMPL_path_function_on_done);
+	return LLFS_async_exec_path_job(path, (SNI_callback)LLFS_IMPL_open_directory,
+	                                LLFS_IMPL_open_directory_action_locked,
+	                                (SNI_callback)LLFS_IMPL_open_directory_on_done);
 }
 
 int32_t LLFS_IMPL_read_directory(int32_t directory_ID, uint8_t *path) {
 	FS_UNUSED_PARAM(path);
 
 	return LLFS_async_exec_directory_job(directory_ID, (SNI_callback)LLFS_IMPL_read_directory,
-	                                     LLFS_IMPL_read_directory_action,
+	                                     LLFS_IMPL_read_directory_action_tracked,
 	                                     (SNI_callback)LLFS_IMPL_read_directory_on_done);
 }
 
 int32_t LLFS_IMPL_close_directory(int32_t directory_ID) {
-	return LLFS_async_exec_directory_job(directory_ID, (SNI_callback)LLFS_IMPL_close_directory,
-	                                     LLFS_IMPL_close_directory_action,
-	                                     (SNI_callback)LLFS_IMPL_close_directory_on_done);
+	int32_t result = LLFS_async_exec_directory_job(directory_ID, (SNI_callback)LLFS_IMPL_close_directory,
+	                                               LLFS_IMPL_close_directory_action_tracked,
+	                                               (SNI_callback)LLFS_IMPL_close_directory_on_done);
+	if (LLFS_OK == result) {
+		LLFS_unregister_resource(LLFS_RESOURCE_DIRECTORY, directory_ID);
+	}
+	return result;
 }
 
 int32_t LLFS_IMPL_rename_to(uint8_t *path, uint8_t *new_path) {
@@ -167,7 +203,7 @@ int32_t LLFS_IMPL_rename_to(uint8_t *path, uint8_t *new_path) {
 	                                                                                             new_path) ==
 	                                                                         LLFS_OK)) {
 		MICROEJ_ASYNC_WORKER_status_t status = MICROEJ_ASYNC_WORKER_async_exec(&fs_worker, job,
-		                                                                       LLFS_IMPL_rename_to_action,
+		                                                                       LLFS_IMPL_rename_to_action_locked,
 		                                                                       (SNI_callback)LLFS_IMPL_rename_to_on_done);
 		if (status == MICROEJ_ASYNC_WORKER_OK) {
 			// Wait for the action to be done
@@ -181,12 +217,12 @@ int32_t LLFS_IMPL_rename_to(uint8_t *path, uint8_t *new_path) {
 }
 
 int64_t LLFS_IMPL_get_length(uint8_t *path) {
-	return LLFS_async_exec_path_job(path, (SNI_callback)LLFS_IMPL_get_length, LLFS_IMPL_get_length_action,
+	return LLFS_async_exec_path_job(path, (SNI_callback)LLFS_IMPL_get_length, LLFS_IMPL_get_length_action_locked,
 	                                (SNI_callback)LLFS_IMPL_path64_function_on_done);
 }
 
 int32_t LLFS_IMPL_exist(uint8_t *path) {
-	return LLFS_async_exec_path_job(path, (SNI_callback)LLFS_IMPL_exist, LLFS_IMPL_exist_action,
+	return LLFS_async_exec_path_job(path, (SNI_callback)LLFS_IMPL_exist, LLFS_IMPL_exist_action_locked,
 	                                (SNI_callback)LLFS_IMPL_path_function_on_done);
 }
 
@@ -205,7 +241,7 @@ int64_t LLFS_IMPL_get_space_size(uint8_t *path, int32_t space_type) {
 		params->space_type = space_type;
 
 		MICROEJ_ASYNC_WORKER_status_t status = MICROEJ_ASYNC_WORKER_async_exec(&fs_worker, job,
-		                                                                       LLFS_IMPL_get_space_size_action,
+		                                                                       LLFS_IMPL_get_space_size_action_locked,
 		                                                                       (SNI_callback)
 		                                                                       LLFS_IMPL_get_space_size_on_done);
 		if (status == MICROEJ_ASYNC_WORKER_OK) {
@@ -220,22 +256,23 @@ int64_t LLFS_IMPL_get_space_size(uint8_t *path, int32_t space_type) {
 }
 
 int32_t LLFS_IMPL_make_directory(uint8_t *path) {
-	return LLFS_async_exec_path_job(path, (SNI_callback)LLFS_IMPL_make_directory, LLFS_IMPL_make_directory_action,
+	return LLFS_async_exec_path_job(path, (SNI_callback)LLFS_IMPL_make_directory,
+	                                LLFS_IMPL_make_directory_action_locked,
 	                                (SNI_callback)LLFS_IMPL_path_function_on_done);
 }
 
 int32_t LLFS_IMPL_is_hidden(uint8_t *path) {
-	return LLFS_async_exec_path_job(path, (SNI_callback)LLFS_IMPL_is_hidden, LLFS_IMPL_is_hidden_action,
+	return LLFS_async_exec_path_job(path, (SNI_callback)LLFS_IMPL_is_hidden, LLFS_IMPL_is_hidden_action_locked,
 	                                (SNI_callback)LLFS_IMPL_path_function_on_done);
 }
 
 int32_t LLFS_IMPL_is_directory(uint8_t *path) {
-	return LLFS_async_exec_path_job(path, (SNI_callback)LLFS_IMPL_is_directory, LLFS_IMPL_is_directory_action,
+	return LLFS_async_exec_path_job(path, (SNI_callback)LLFS_IMPL_is_directory, LLFS_IMPL_is_directory_action_locked,
 	                                (SNI_callback)LLFS_IMPL_path_function_on_done);
 }
 
 int32_t LLFS_IMPL_is_file(uint8_t *path) {
-	return LLFS_async_exec_path_job(path, (SNI_callback)LLFS_IMPL_is_file, LLFS_IMPL_is_file_action,
+	return LLFS_async_exec_path_job(path, (SNI_callback)LLFS_IMPL_is_file, LLFS_IMPL_is_file_action_locked,
 	                                (SNI_callback)LLFS_IMPL_path_function_on_done);
 }
 
@@ -254,7 +291,7 @@ int32_t LLFS_IMPL_set_last_modified(uint8_t *path, LLFS_date_t *date) {
 		params->date = *date;
 
 		MICROEJ_ASYNC_WORKER_status_t status = MICROEJ_ASYNC_WORKER_async_exec(&fs_worker, job,
-		                                                                       LLFS_IMPL_set_last_modified_action,
+		                                                                       LLFS_IMPL_set_last_modified_action_locked,
 		                                                                       (SNI_callback)
 		                                                                       LLFS_IMPL_set_last_modified_on_done);
 		if (status == MICROEJ_ASYNC_WORKER_OK) {
@@ -269,7 +306,7 @@ int32_t LLFS_IMPL_set_last_modified(uint8_t *path, LLFS_date_t *date) {
 }
 
 int32_t LLFS_IMPL_delete(uint8_t *path) {
-	return LLFS_async_exec_path_job(path, (SNI_callback)LLFS_IMPL_delete, LLFS_IMPL_delete_action,
+	return LLFS_async_exec_path_job(path, (SNI_callback)LLFS_IMPL_delete, LLFS_IMPL_delete_action_locked,
 	                                (SNI_callback)LLFS_IMPL_path_function_on_done);
 }
 
@@ -288,7 +325,7 @@ int32_t LLFS_IMPL_is_accessible(uint8_t *path, int32_t access) {
 		params->access = access;
 
 		MICROEJ_ASYNC_WORKER_status_t status = MICROEJ_ASYNC_WORKER_async_exec(&fs_worker, job,
-		                                                                       LLFS_IMPL_is_accessible_action,
+		                                                                       LLFS_IMPL_is_accessible_action_locked,
 		                                                                       (SNI_callback)
 		                                                                       LLFS_IMPL_is_accessible_on_done);
 		if (status == MICROEJ_ASYNC_WORKER_OK) {
@@ -319,7 +356,7 @@ int32_t LLFS_IMPL_set_permission(uint8_t *path, int32_t access, int32_t enable, 
 		params->owner = owner;
 
 		MICROEJ_ASYNC_WORKER_status_t status = MICROEJ_ASYNC_WORKER_async_exec(&fs_worker, job,
-		                                                                       LLFS_IMPL_set_permission_action,
+		                                                                       LLFS_IMPL_set_permission_action_locked,
 		                                                                       (SNI_callback)
 		                                                                       LLFS_IMPL_set_permission_on_done);
 		if (status == MICROEJ_ASYNC_WORKER_OK) {
@@ -432,7 +469,7 @@ static int32_t LLFS_async_exec_path_job(const uint8_t *path, SNI_callback retry_
  * @param[in] action the function to execute asynchronously.
  * @param[in] on_done the <code>SNI_callback</code> called when the job is done.
  *
- * @return <code>SNI_IGNORED_RETURNED_VALUE</code> on success, else a negative error code.
+ * @return <code>LLFS_OK</code> on success, else a negative error code.
  */
 static int32_t LLFS_async_exec_directory_job(int32_t directory_ID, SNI_callback retry_function,
                                              MICROEJ_ASYNC_WORKER_action_t action, SNI_callback on_done) {
@@ -447,10 +484,10 @@ static int32_t LLFS_async_exec_directory_job(int32_t directory_ID, SNI_callback 
 	FS_directory_operation_t *params = (FS_directory_operation_t *)job->params;
 	params->directory_ID = directory_ID;
 
-	MICROEJ_ASYNC_WORKER_status_t status = MICROEJ_ASYNC_WORKER_async_exec(&fs_worker, job, action, on_done);
-
+	MICROEJ_ASYNC_WORKER_status_t status = LLFS_async_exec_tracked(LLFS_RESOURCE_DIRECTORY, directory_ID, job, action,
+	                                                               on_done);
 	if (status != MICROEJ_ASYNC_WORKER_OK) {
-		// an error occurred and MICROEJ_ASYNC_WORKER_async_exec has thrown a SNI exception
+		// an error occurred and an exception is pending
 		FS_UNUSED_RETURN(MICROEJ_ASYNC_WORKER_free_job(&fs_worker, job));
 		return LLFS_NOK;
 	} else {
@@ -485,16 +522,14 @@ static int32_t LLFS_IMPL_get_last_modified_on_done(uint8_t *path, LLFS_date_t *d
 
 /**
  * @brief The <code>SNI_callback</code> called when the async_worker job requested by
- *<code>LLFS_IMPL_set_read_only</code>,
- * <code>LLFS_IMPL_open_directory</code>, <code>LLFS_IMPL_exist</code>,
+ *<code>LLFS_IMPL_set_read_only</code>, <code>LLFS_IMPL_exist</code>,
  * <code>LLFS_IMPL_make_directory</code>, <code>LLFS_IMPL_is_hidden</code>,
  * <code>LLFS_IMPL_is_directory</code>, <code>LLFS_IMPL_is_file</code> or
  * <code>LLFS_IMPL_delete</code> is done.
  *
  * @param[in] path absolute path of file.
  *
- * @return <code>LLFS_IMPL_set_read_only_action</code>,
- * <code>LLFS_IMPL_open_directory_action</code>, <code>LLFS_IMPL_exist_action</code>,
+ * @return <code>LLFS_IMPL_set_read_only_action</code>, <code>LLFS_IMPL_exist_action</code>,
  * <code>LLFS_IMPL_make_directory_action</code>, <code>LLFS_IMPL_is_hidden_action</code>,
  * <code>LLFS_IMPL_is_directory_action</code>, <code>LLFS_IMPL_is_file_action</code> or
  * <code>LLFS_IMPL_delete_action</code> function return code.
@@ -503,6 +538,28 @@ static int32_t LLFS_IMPL_path_function_on_done(uint8_t *path) {
 	FS_UNUSED_PARAM(path);
 
 	return LLFS_async_exec_path_result();
+}
+
+/**
+ * @brief The <code>SNI_callback</code> called when the async_worker job requested by
+ *<code>LLFS_IMPL_open_directory</code> is done.
+ *
+ * On success, it registers the opened directory as an SNI native resource, so that the Core Engine closes it when the
+ * application that opened it stops. When the registration fails, it closes the directory and a RuntimeException is
+ * pending when it returns.
+ *
+ * @param[in] path absolute path of the directory.
+ *
+ * @return the directory ID returned by <code>LLFS_IMPL_open_directory_action</code>, else <code>LLFS_NOK</code>.
+ */
+static int32_t LLFS_IMPL_open_directory_on_done(uint8_t *path) {
+	FS_UNUSED_PARAM(path);
+
+	int32_t result = LLFS_async_exec_path_result();
+	if (LLFS_NOK != result) {
+		result = LLFS_register_resource(LLFS_RESOURCE_DIRECTORY, result);
+	}
+	return result;
 }
 
 /**

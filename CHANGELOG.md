@@ -4,6 +4,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.0.0] - 2026-12-11
+
+### Added
+
+- Add a `CMakeLists.txt` that adds the sources to the CMake target of the VEE Port, and a `zephyr/module.yml` for a Zephyr VEE Port. A VEE Port can use this repository as a git submodule or a west project.
+- Add the native resource code of files and directories in `LLFS_resource_jobs.c`. Migration: add `LLFS_resource_jobs.c` to the sources of the BSP.
+
+### Changed
+
+- Close the files and directories of an application when it stops, as MicroEJ FS Library 2.2.0 requires. Migration: use MicroEJ FS Library 2.2.0 or higher.
+- Run the close actions of the file system helper with a job that the async worker did not allocate, to close the files and directories of a stopped application. Migration: use only the `params` field of the job in these actions.
+- Run one action of the file system helper at a time, so that a close action that runs in the virtual machine task never runs at the same time as another action.
+
 ## [2.4.0] - 2026-12-02
 
 ### Changed
